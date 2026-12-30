@@ -19,11 +19,20 @@ def check(path):
         project = data["project"]
         frames = data["frames"]
         require(data["schemaVersion"] == 1 and frames, "Unsupported or empty dataset")
+        require(len(set(archive.namelist())) == len(archive.namelist()), "Duplicate member")
+        if "formatVersion" in data:
+            require(data["format"] == "org.roomatlas.rgbd" and data["formatVersion"] == "1.1", "Format")
+            require(data["frameCount"] == len(frames), "Frame count")
+            require(data["units"]["depth"] == "m" and data["units"]["translation"] == "m", "Units")
+            require(data["coordinates"]["pose"] == "camera_to_world", "Camera convention")
+            require(data["depthEncoding"]["endianness"] == "little", "Byte order")
         previous = -math.inf
         depths = 0
         for number, frame in enumerate(frames, 1):
             folder = f"frames/{number:06}/"
             require(frame["id"] == number, folder)
+            require(frame["file_path"] == folder + "rgb.jpg" and frame["depthFile"] == folder + "depth.f32", folder)
+            require("confidenceFile" not in frame or frame["confidenceFile"] == folder+"confidence.u8", folder)
             require(json.loads(archive.read(root + folder + "camera.json")) == frame, folder)
             require(frame["timestamp"] > previous, folder + "timestamp")
             previous = frame["timestamp"]

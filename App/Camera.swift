@@ -114,6 +114,17 @@ private struct Observation: @unchecked Sendable {
 @MainActor
 final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegate {
     let session = ARSession()
+    private let fusion: FusionWorker
+    private(set) var mesh = MeshSnapshot()
+    @Published private(set) var generation = 0
+    @Published private(set) var locating = true
+    @Published var inspecting = false
+    private(set) var inspectPose = matrix_identity_float4x4
+    func inspect() {
+        guard mesh.count > 0 else { return }
+        inspectPose = session.currentFrame?.camera.viewMatrix(for: .portrait).inverse ?? matrix_identity_float4x4
+        inspecting = true
+    }
     let guide: ScanGuide
     private var previousPreview: (simd_float4x4, Double)?
     let dataset: Dataset
@@ -136,6 +147,7 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
 
     init(project: Project) {
         dataset = Dataset(project)
+        fusion = FusionWorker(front: project.sensor == .trueDepth)
         guide = ScanGuide(front: project.sensor == .trueDepth)
     }
 
@@ -188,9 +200,10 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard running else { return }
+        guard running, !inspecting else { return }
         let camera = frame.camera
         guard case .normal = camera.trackingState else {
+            if !locating { locating = true }
             guide.clear()
             previousPreview = nil
             update("定位中，请缓慢移动并对准有纹理的表面")
@@ -198,6 +211,7 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
         }
         let time = frame.timestamp
         let pose = camera.transform
+        if locating { locating = false }
         guide.refresh(frame)
         let prior = previousPreview
         previousPreview = (pose, time)
@@ -262,7 +276,7 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
         let next = count + 1
         busy = true
         requested = false
-        io.async { [dataset, context] in
+        io.async { [dataset, context, fusion] in
             let result = Result { try packet.write(to: dataset, number: next, manual: manual, context: context) }
             if case .success(.some) = result,
                 let surface = SurfaceGrid(
@@ -270,7 +284,15 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
                     k: packet.k, pose: packet.pose, targetWidth: 128)
             {
                 let quality = PhotoQuality(buffer: packet.rgb)
-                DispatchQueue.main.async { self.guide.record(surface, quality: quality, motion: motion) }
+                let size = SIMD2(
+                    Float(CVPixelBufferGetWidth(packet.rgb)), Float(CVPixelBufferGetHeight(packet.rgb)))
+                let result = fusion.add(
+                    surface, pose: pose, k: packet.k, image: size, quality: quality, motion: motion)
+                DispatchQueue.main.async {
+                    self.guide.record(surface, quality: quality, motion: motion)
+                    self.mesh = result
+                    self.generation += 1
+                }
             }
             DispatchQueue.main.async { self.written(result, pose: pose) }
         }
@@ -316,6 +338,10 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
                 let quality = PhotoQuality(width: 480, height: 720) { x, y in
                     x > 110 && y > 240 && y < 440 ? 12 : 128
                 }
+                var simulated = MeasuredMesh(front: false)
+                for x: Float in [-0.55, 0, 0.55] { PitFixture.add(x, to: &simulated) }
+                mesh = simulated.snapshot()
+                generation += 1
                 guide.record(partial, quality: quality, motion: 0)
                 status = "辅助线测试 · 模拟数据"
                 while !Task.isCancelled && !finishing {
@@ -379,3 +405,16 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
         }
     }
 #endif
+
+// Invoked exclusively on the existing serial writer queue after a frame commits.
+private final class FusionWorker: @unchecked Sendable {
+    private var mesh: MeasuredMesh
+    init(front: Bool) { mesh = MeasuredMesh(front: front) }
+    func add(
+        _ grid: SurfaceGrid, pose: simd_float4x4, k: simd_float3x3, image: SIMD2<Float>,
+        quality: PhotoQuality, motion: Float
+    ) -> MeshSnapshot {
+        mesh.integrate(grid, pose: pose, k: k, image: image, quality: quality, motion: motion)
+        return mesh.snapshot()
+    }
+}

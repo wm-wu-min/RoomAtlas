@@ -22,6 +22,15 @@ final class Flow: XCTestCase {
             app.buttons["辅助线"].tap()
             app.buttons["标准"].tap()
             XCTAssertTrue(hint.waitForExistence(timeout: 5))
+            app.buttons["检查结构"].tap()
+            XCTAssertTrue(app.staticTexts["已采集结构"].waitForExistence(timeout: 5))
+            app.buttons["复位"].tap()
+            let pit = XCTAttachment(screenshot: app.screenshot())
+            pit.name = "Pit"
+            pit.lifetime = .keepAlways
+            add(pit)
+            app.buttons["仅多视角清晰面"].tap()
+            app.buttons["继续扫描"].tap()
             app.buttons["退出"].tap()
         }
     #endif

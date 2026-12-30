@@ -1,6 +1,29 @@
 import Foundation
 import simd
 
+var pit = MeasuredMesh(front: false)
+PitFixture.add(0, to: &pit, missing: true)
+assert(pit.snapshot().confirmed.isEmpty)
+PitFixture.add(0, to: &pit, missing: true)
+assert(pit.snapshot().confirmed.isEmpty)
+func countInside(_ snap: MeshSnapshot, _ check: (SIMD3<Float>) -> Bool) -> Int {
+    (snap.confirmed + snap.provisional).filter { check(snap.vertices[Int($0)]) }.count
+}
+assert(countInside(pit.snapshot()) { abs($0.x) < 0.32 && abs($0.y) < 0.19 } == 0)
+PitFixture.add(0, to: &pit, flat: true)
+for x: Float in [-0.55, 0.55, 0, -0.35, 0.35] { PitFixture.add(x, to: &pit) }
+let measured = pit.snapshot()
+assert(!measured.confirmed.isEmpty)
+assert(countInside(measured) { abs($0.x) < 0.27 && abs($0.y) < 0.15 && $0.z > -1.7 } == 0)
+assert(countInside(measured) { $0.z < -2.04 } > 80)
+assert(countInside(measured) { $0.z < -1.68 && $0.z > -1.99 && abs($0.x) > 0.38 } > 30)
+for part in [measured.confirmed, measured.provisional] {
+    for i in stride(from: 0, to: part.count, by: 3) {
+        let depths = part[i...i + 2].map { measured.vertices[Int($0)].z }
+        assert(depths.max()! - depths.min()! < 0.115)
+    }
+}
+
 let base = URL(fileURLWithPath: CommandLine.arguments[1])
 let project = Project(name: "客厅/白天", sensor: .lidar, dense: false, simulated: true)
 let store = Dataset(project, base: base)

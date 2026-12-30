@@ -23,7 +23,10 @@ struct Scanner: View {
                     }
                 #endif
             } else {
-                CameraPreview(session: camera.session).ignoresSafeArea()
+                CameraPreview(
+                    session: camera.session, mesh: camera.mesh, generation: camera.generation,
+                    intensity: camera.locating ? 0 : intensity
+                ).ignoresSafeArea()
             }
             GuideOverlay(guide: camera.guide, intensity: intensity).ignoresSafeArea()
             LinearGradient(
@@ -63,6 +66,16 @@ struct Scanner: View {
                     }
                 }.font(.subheadline.monospacedDigit())
                 GuideLegend(guide: camera.guide, intensity: intensity)
+                if camera.mesh.full { Text("预览缓存已满，原始采集仍在继续").font(.caption) }
+                HStack {
+                    Spacer()
+                    Button {
+                        camera.inspect()
+                    } label: {
+                        Label("检查结构", systemImage: "cube.transparent")
+                            .font(.subheadline.bold()).padding(11).background(.black.opacity(0.46), in: Capsule())
+                    }.disabled(camera.mesh.count == 0).opacity(camera.mesh.count == 0 ? 0.45 : 1)
+                }
                 Spacer()
                 Text(camera.finishing ? "正在保存" : camera.status)
                     .font(.subheadline).multilineTextAlignment(.center)
@@ -104,6 +117,11 @@ struct Scanner: View {
                     }.frame(width: 80)
                 }.padding(.bottom, 12)
             }.padding(20).disabled(camera.finishing)
+        }
+        .overlay {
+            if camera.inspecting {
+                MeshInspector(mesh: camera.mesh, pose: camera.inspectPose) { camera.inspecting = false }
+            }
         }
         .foregroundStyle(.white)
         .task {

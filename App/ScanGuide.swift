@@ -195,7 +195,9 @@ struct GuideOverlay: View {
                     context.stroke(path, with: .color(.black.opacity(0.19)), style: outline)
                     context.stroke(path, with: .color(color), style: style)
                 }
-                ink(lines.captured, color: scannedColor.opacity(0.50), width: 0.95)
+                #if targetEnvironment(simulator)
+                    ink(lines.captured, color: scannedColor.opacity(0.50), width: 0.95)
+                #endif
                 ink(lines.missing, color: .white.opacity(0.64), width: 1.15)
                 ink(lines.retake, color: retryColor.opacity(0.60), width: 1.2)
                 ink(lines.marks, color: retryColor.opacity(0.74), width: 1.55)
@@ -221,8 +223,9 @@ struct GuideLegend: View {
     var body: some View {
         if intensity > 0 {
             VStack(spacing: 6) {
-                HStack(spacing: 13) {
-                    item("已扫", scannedColor, "minus")
+                HStack(spacing: 8) {
+                    item("多视角", scannedColor, "triangle")
+                    item("待复扫", .cyan, "triangle")
                     item("未扫", .white, "ellipsis")
                     item("补拍", retryColor, "multiply")
                     item("深度弱", Color(white: 0.73), "circle.fill")

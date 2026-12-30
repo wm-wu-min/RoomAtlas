@@ -6,7 +6,7 @@ RoomAtlas records multi-view RGB-D datasets on an iPhone for desktop reconstruct
 
 <p align="center">
   <img src="docs/home.png" width="30%" alt="Project library">
-  <img src="docs/guide.png" width="30%" alt="Simulated coverage guidance">
+  <img src="docs/pit.png" width="30%" alt="Synthetic recess inspection">
   <img src="docs/review.png" width="30%" alt="Review and export">
 </p>
 
@@ -17,8 +17,10 @@ The screenshots use simulated data. The app interface is in Simplified Chinese.
 1. Open `RoomAtlas.xcodeproj` in Xcode and select the RoomAtlas scheme. Choose your signing team. For local overrides, copy `Local.xcconfig.example` to `Local.xcconfig` and set your own team and bundle ID.
 2. Select an iPhone running iOS 17 or later. For rooms, use a rear LiDAR device with ARKit scene depth. Front TrueDepth close-ups require absolute depth and simultaneous world tracking. Keep the rear camera unobstructed during front capture.
 3. Tap **新建项目** to create a project. Pick **标准** for standard spacing or **密集** for denser views. Move slowly, keep adjacent photos overlapping and change position to create parallax.
-4. Teal lines show surfaces with at least one usable observation. White dashes indicate missing coverage. Orange crosses suggest a retake due to exposure or possible blur. Gray dots indicate unreliable depth. These are estimates. Tap the grid button to dim or hide them.
+4. Blue triangles need another viewpoint. Teal triangles have support from multiple positions and usable imagery. Tap **检查结构** to pause and orbit the accumulated preview mesh. White dashes indicate missing coverage. Orange crosses suggest a retake due to exposure or possible blur. Gray dots indicate unreliable depth. These are estimates. Tap the grid button to dim or hide them.
 5. Tap **结束**, then **导出 ZIP 到本机**. Open Files → On My iPhone → 空间图册 or use the share button.
+
+[Format specification](docs/FORMAT.md) · [JSON Schema](docs/transforms.schema.json) · [Synthetic ZIP](examples/synthetic-v1.1.zip) · [Windows development prompt](docs/Windows-Codex.md)
 
 ## Read the data
 

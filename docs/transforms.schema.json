@@ -1,0 +1,370 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RoomAtlas RGB-D 1.1",
+  "$defs": {
+    "frame": {
+      "type": "object",
+      "required": [
+        "id",
+        "timestamp",
+        "depthTimestamp",
+        "exposureSeconds",
+        "manual",
+        "w",
+        "h",
+        "depthWidth",
+        "depthHeight",
+        "fl_x",
+        "fl_y",
+        "cx",
+        "cy",
+        "transform_matrix",
+        "viewLandscapeRight",
+        "validDepthFraction",
+        "file_path",
+        "depthFile"
+      ],
+      "properties": {
+        "id": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "timestamp": {
+          "type": "number"
+        },
+        "depthTimestamp": {
+          "type": "number"
+        },
+        "exposureSeconds": {
+          "type": "number",
+          "minimum": 0
+        },
+        "manual": {
+          "type": "boolean"
+        },
+        "w": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "h": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "depthWidth": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "depthHeight": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "fl_x": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "fl_y": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "cx": {
+          "type": "number"
+        },
+        "cy": {
+          "type": "number"
+        },
+        "transform_matrix": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "viewLandscapeRight": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            },
+            "minItems": 4,
+            "maxItems": 4
+          },
+          "minItems": 4,
+          "maxItems": 4
+        },
+        "centerDepthMeters": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "validDepthFraction": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "calibration": {
+          "type": "object",
+          "required": [
+            "intrinsicMatrix",
+            "referenceWidth",
+            "referenceHeight",
+            "distortionCenter",
+            "extrinsicMatrix",
+            "filtered"
+          ],
+          "properties": {
+            "intrinsicMatrix": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 3,
+                "maxItems": 3
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "referenceWidth": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "referenceHeight": {
+              "type": "number",
+              "exclusiveMinimum": 0
+            },
+            "distortionCenter": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "lensDistortion": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "inverseLensDistortion": {
+              "type": "array",
+              "items": {
+                "type": "number"
+              }
+            },
+            "extrinsicMatrix": {
+              "type": "array",
+              "items": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                },
+                "minItems": 4,
+                "maxItems": 4
+              },
+              "minItems": 3,
+              "maxItems": 3
+            },
+            "filtered": {
+              "type": "boolean"
+            }
+          }
+        },
+        "file_path": {
+          "type": "string",
+          "pattern": "^frames/[0-9]{6,}/rgb[.]jpg$"
+        },
+        "depthFile": {
+          "type": "string",
+          "pattern": "^frames/[0-9]{6,}/depth[.]f32$"
+        },
+        "confidenceFile": {
+          "type": "string",
+          "pattern": "^frames/[0-9]{6,}/confidence[.]u8$"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "format",
+    "formatVersion",
+    "source",
+    "frameCount",
+    "camera_model",
+    "units",
+    "coordinates",
+    "depthEncoding",
+    "project",
+    "frames"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "format": {
+      "const": "org.roomatlas.rgbd"
+    },
+    "formatVersion": {
+      "const": "1.1"
+    },
+    "source": {
+      "enum": [
+        "synthetic",
+        "ARKit.sceneDepth",
+        "AVDepthData"
+      ]
+    },
+    "frameCount": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "camera_model": {
+      "const": "PINHOLE"
+    },
+    "units": {
+      "type": "object",
+      "required": [
+        "depth",
+        "translation",
+        "intrinsics",
+        "time"
+      ],
+      "properties": {
+        "depth": {
+          "const": "m"
+        },
+        "translation": {
+          "const": "m"
+        },
+        "intrinsics": {
+          "const": "px"
+        },
+        "time": {
+          "const": "s"
+        }
+      }
+    },
+    "coordinates": {
+      "type": "object",
+      "required": [
+        "pose",
+        "matrixStorage",
+        "vector",
+        "cameraAxes",
+        "worldUp",
+        "imageOrigin",
+        "pixelCenter",
+        "timeBase"
+      ],
+      "properties": {
+        "pose": {
+          "const": "camera_to_world"
+        },
+        "matrixStorage": {
+          "const": "row_major"
+        },
+        "vector": {
+          "const": "column"
+        },
+        "cameraAxes": {
+          "const": "right_up_back"
+        },
+        "worldUp": {
+          "const": "+Y"
+        },
+        "imageOrigin": {
+          "const": "top_left"
+        },
+        "pixelCenter": {
+          "const": "half_integer"
+        },
+        "timeBase": {
+          "const": "device_monotonic"
+        }
+      }
+    },
+    "depthEncoding": {
+      "type": "object",
+      "required": [
+        "type",
+        "endianness",
+        "layout",
+        "invalid",
+        "confidence"
+      ],
+      "properties": {
+        "type": {
+          "const": "float32"
+        },
+        "endianness": {
+          "const": "little"
+        },
+        "layout": {
+          "const": "row_major_packed"
+        },
+        "invalid": {
+          "const": "nonfinite_or_nonpositive"
+        },
+        "confidence": {
+          "const": "uint8_0_low_1_medium_2_high"
+        }
+      }
+    },
+    "project": {
+      "type": "object",
+      "required": [
+        "id",
+        "name",
+        "sensor",
+        "created",
+        "simulated",
+        "spacingMeters",
+        "angleDegrees"
+      ],
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "sensor": {
+          "enum": [
+            "lidar",
+            "trueDepth"
+          ]
+        },
+        "created": {
+          "type": "string"
+        },
+        "simulated": {
+          "type": "boolean"
+        },
+        "spacingMeters": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "angleDegrees": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        }
+      }
+    },
+    "frames": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "$ref": "#/$defs/frame"
+      }
+    }
+  }
+}

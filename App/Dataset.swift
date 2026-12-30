@@ -177,7 +177,22 @@ struct Dataset {
     }
 
     struct Manifest: Encodable {
+        // Additive format revision. Keep the v1 names, paths and matrix convention.
         let schemaVersion = 1
+        let format = "org.roomatlas.rgbd"
+        let formatVersion = "1.1"
+        let units = ["depth": "m", "translation": "m", "intrinsics": "px", "time": "s"]
+        let coordinates = [
+            "pose": "camera_to_world", "matrixStorage": "row_major", "vector": "column",
+            "cameraAxes": "right_up_back", "worldUp": "+Y", "imageOrigin": "top_left",
+            "pixelCenter": "half_integer", "timeBase": "device_monotonic",
+        ]
+        let depthEncoding = [
+            "type": "float32", "endianness": "little", "layout": "row_major_packed",
+            "invalid": "nonfinite_or_nonpositive", "confidence": "uint8_0_low_1_medium_2_high",
+        ]
+        let source: String
+        let frameCount: Int
         let camera_model = "PINHOLE"
         let project: Project
         let frames: [Sample]
@@ -198,7 +213,10 @@ struct Dataset {
                 throw DatasetError("第 \(frame.id) 帧不完整，未生成压缩包。")
             }
         }
-        let manifest = Manifest(project: project, frames: frames)
+        let manifest = Manifest(
+            source: project.simulated
+                ? "synthetic" : (project.sensor == .lidar ? "ARKit.sceneDepth" : "AVDepthData"),
+            frameCount: frames.count, project: project, frames: frames)
         try Self.encode(manifest).write(to: root.appending(path: "transforms.json"), options: .atomic)
         try Self.guide.write(to: root.appending(path: "README.txt"), atomically: true, encoding: .utf8)
         let fm = Self.manager
@@ -219,7 +237,7 @@ struct Dataset {
     }
 
     static let guide = """
-        RoomAtlas v1 | RGB-D capture for desktop reconstruction
+        RoomAtlas RGB-D 1.1 | Capture for desktop reconstruction
         Use the directory containing transforms.json as the root. project.simulated=true means test data only.
         frames/NNNNNN/ contains one synchronized observation. camera.json repeats its entry in transforms.json.
         timestamp and depthTimestamp: monotonic seconds on device, not UTC. exposureSeconds: RGB exposure.
