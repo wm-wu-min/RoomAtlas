@@ -26,7 +26,7 @@ def check(path):
             require(data["units"]["depth"] == "m" and data["units"]["translation"] == "m", "Units")
             require(data["coordinates"]["pose"] == "camera_to_world", "Camera convention")
             require(data["depthEncoding"]["endianness"] == "little", "Byte order")
-        previous = -math.inf
+        previous = {}
         depths = 0
         for number, frame in enumerate(frames, 1):
             folder = f"frames/{number:06}/"
@@ -34,9 +34,10 @@ def check(path):
             require(frame["file_path"] == folder + "rgb.jpg" and frame["depthFile"] == folder + "depth.f32", folder)
             require("confidenceFile" not in frame or frame["confidenceFile"] == folder+"confidence.u8", folder)
             require(json.loads(archive.read(root + folder + "camera.json")) == frame, folder)
-            require(frame["timestamp"] > previous, folder + "timestamp")
-            previous = frame["timestamp"]
-            require(abs(previous - frame["depthTimestamp"]) <= 0.034, folder + "depthTimestamp")
+            session = frame.get("sessionID", "legacy")
+            require(frame["timestamp"] > previous.get(session, -math.inf), folder + "timestamp")
+            previous[session] = frame["timestamp"]
+            require(abs(previous[session] - frame["depthTimestamp"]) <= 0.034, folder + "depthTimestamp")
             matrix = frame["transform_matrix"]
             require(len(matrix) == 4 and matrix[3] == [0, 0, 0, 1], folder + "pose")
             for row in matrix:

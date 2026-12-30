@@ -62,6 +62,8 @@ private struct Observation: @unchecked Sendable {
     let calibration: Calibration?
     let pose, view: simd_float4x4
     let k: simd_float3x3
+    var sessionID: UUID?
+    var motionPixels: Float?
 
     func write(to dataset: Dataset, number: Int, manual: Bool, context: CIContext) throws -> Sample? {
         let dw = CVPixelBufferGetWidth(depth)
@@ -89,12 +91,15 @@ private struct Observation: @unchecked Sendable {
             }
             return try packed(map, bytes: 1)
         }
-        let sample = Sample(
+        var sample = Sample(
             id: number, time: time, depthTime: depthTime, exposure: exposure,
             manual: manual, width: CVPixelBufferGetWidth(rgb), height: CVPixelBufferGetHeight(rgb),
             depthWidth: dw, depthHeight: dh, k: k, pose: pose, view: view,
             calibration: calibration, center: center.isEmpty ? nil : center.sorted()[center.count / 2],
             validFraction: Double(valid) / Double(dw * dh), hasConfidence: quality != nil)
+        sample.sessionID = sessionID
+        sample.motionPixels = motionPixels
+        sample.qualityTiles = PhotoQuality(buffer: rgb).encoded
         let image = CIImage(cvPixelBuffer: rgb)
         let options = [
             CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.95
@@ -114,6 +119,112 @@ private struct Observation: @unchecked Sendable {
 @MainActor
 final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegate {
     let session = ARSession()
+    let resume: ResumeRequest?
+    private let sessionID = UUID()
+    @Published private(set) var aligning = false
+    @Published private(set) var usingMap = false
+    @Published private(set) var canMerge = false
+    @Published var matching: MatchPair?
+    @Published private(set) var projectFromSession = matrix_identity_float4x4
+    private var candidate = false
+    private var gate = OverlapGate()
+    private var lastCheck: Double = -1
+    private var savingMap = false
+    private var persistingMap = false
+    private var switchingUntil = 0.0
+    private var initialCount: Int { resume?.model.frames.count ?? 0 }
+    var hasNewFrames: Bool { count > initialCount }
+    func confirmResume() {
+        guard aligning, canMerge, candidate, gate.ready, let frame = session.currentFrame,
+            case .normal = frame.camera.trackingState, frame.timestamp - lastCheck < 0.35
+        else { return }
+        aligning = false
+        update("已恢复项目坐标，开始补扫")
+    }
+
+    func manualAlignment() {
+        guard aligning, running else { return }
+        if usingMap {
+            usingMap = false
+            locating = true
+            candidate = false
+            gate = OverlapGate()
+            canMerge = false
+            let config = ARWorldTrackingConfiguration()
+            config.frameSemantics = .sceneDepth
+            switchingUntil = (session.currentFrame?.timestamp ?? 0) + 0.35
+            session.run(config, options: [.resetTracking, .removeExistingAnchors])
+            update("请对准参考图中的物体，再点三点对齐")
+            return
+        }
+        guard let frame = session.currentFrame, case .normal = frame.camera.trackingState,
+            let ref = resume?.reference, frame.timestamp > switchingUntil,
+            let grid = liveGrid(frame, pose: frame.camera.transform, width: 256),
+            let saved = try? SavedSurface(dataset: dataset, frame: ref),
+            let old = UIImage(contentsOfFile: dataset.root.appending(path: ref.file_path).path)?.cgImage
+        else {
+            update("请保持手机稳定，等待有效深度后重试")
+            return
+        }
+        let rgb = CIImage(cvPixelBuffer: frame.capturedImage)
+        guard let live = context.createCGImage(rgb, from: rgb.extent) else { return }
+        let front = dataset.project.sensor == .trueDepth
+        let orientation: UIImage.Orientation = front ? .left : .right
+        matching = MatchPair(
+            old: UIImage(cgImage: old, scale: 1, orientation: orientation),
+            live: UIImage(cgImage: live, scale: 1, orientation: orientation),
+            previous: saved.grid(target: 256), current: grid, front: front)
+    }
+    func acceptMatch(_ alignment: Alignment) {
+        projectFromSession = alignment.transform
+        candidate = true
+        gate = OverlapGate()
+        canMerge = false
+        lastCheck = -1
+        update("正在核验深度重合")
+    }
+    private func liveGrid(_ frame: ARFrame, pose: simd_float4x4, width: Int) -> SurfaceGrid? {
+        var depth = frame.sceneDepth?.depthMap
+        if dataset.project.sensor == .trueDepth {
+            guard let raw = frame.capturedDepthData, raw.depthDataAccuracy == .absolute,
+                abs(frame.capturedDepthDataTimestamp - frame.timestamp) <= 0.034
+            else { return nil }
+            depth = raw.converting(toDepthDataType: kCVPixelFormatType_DepthFloat32).depthDataMap
+        }
+        guard let depth else { return nil }
+        return SurfaceGrid(
+            depth: depth, confidence: frame.sceneDepth?.confidenceMap, rgb: frame.capturedImage,
+            k: frame.camera.intrinsics, pose: pose, targetWidth: width)
+    }
+    private func verify(_ frame: ARFrame) {
+        if usingMap && !candidate {
+            if let anchor = frame.anchors.first(where: { $0.name == dataset.originName }) {
+                projectFromSession = anchor.transform.inverse
+                candidate = true
+            } else {
+                update("查找项目定位锚点，请慢慢移动")
+            }
+        }
+        guard candidate else { return }
+        if locating { locating = false }
+        guard frame.timestamp - lastCheck >= 0.14 else { return }
+        let pose = projectFromSession * frame.camera.transform
+        guard let grid = liveGrid(frame, pose: pose, width: 48) else {
+            if frame.timestamp - lastCheck > 0.4 {
+                gate = OverlapGate()
+                canMerge = false
+                update("等待有效深度")
+            }
+            return
+        }
+        if frame.timestamp - lastCheck > 0.45 { gate = OverlapGate() }
+        lastCheck = frame.timestamp
+        gate.sample(grid, map: guide.map)
+        canMerge = gate.ready
+        let percent = Int(gate.fraction * 100)
+        update("深度重合 \(percent)% · " + (canMerge ? "请核对网格与实景" : "请对准已扫区域并保持稳定"))
+    }
+
     private let fusion: FusionWorker
     private(set) var mesh = MeshSnapshot()
     @Published private(set) var generation = 0
@@ -122,7 +233,9 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
     private(set) var inspectPose = matrix_identity_float4x4
     func inspect() {
         guard mesh.count > 0 else { return }
-        inspectPose = session.currentFrame?.camera.viewMatrix(for: .portrait).inverse ?? matrix_identity_float4x4
+        inspectPose =
+            projectFromSession
+            * (session.currentFrame?.camera.viewMatrix(for: .portrait).inverse ?? matrix_identity_float4x4)
         inspecting = true
     }
     let guide: ScanGuide
@@ -145,10 +258,20 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
     private let context = CIContext(options: [.cacheIntermediates: false])
     private let io = DispatchQueue(label: "com.gzf.roomatlas.writer", qos: .userInitiated)
 
-    init(project: Project) {
+    init(project: Project, resume: ResumeRequest? = nil) {
+        self.resume = resume
         dataset = Dataset(project)
-        fusion = FusionWorker(front: project.sensor == .trueDepth)
+        fusion = FusionWorker(front: project.sensor == .trueDepth, previous: resume?.model.mesh)
         guide = ScanGuide(front: project.sensor == .trueDepth)
+        super.init()
+        if let resume {
+            count = resume.model.frames.count
+            last = resume.model.frames.last
+            mesh = resume.model.preview
+            guide.map = resume.model.coverage
+            aligning = true
+            status = "请对准参考图后点三点对齐"
+        }
     }
 
     func start() async {
@@ -163,11 +286,22 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
             return
         }
         guard !finishing && !Task.isCancelled else { return }
+        if resume != nil {
+            do { try dataset.checkNextID(count + 1) } catch {
+                stop(error.localizedDescription)
+                return
+            }
+        }
         let configuration: ARConfiguration
         switch sensor {
         case .lidar:
             let config = ARWorldTrackingConfiguration()
             config.frameSemantics = .sceneDepth
+            if aligning, let map = dataset.readMap() {
+                config.initialWorldMap = map
+                usingMap = true
+                update("正在恢复原空间，请缓慢移动")
+            }
             configuration = config
         case .trueDepth:
             let config = ARFaceTrackingConfiguration()
@@ -185,9 +319,42 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
         guard !finishing else { return }
         finishing = true
         running = false
-        session.pause()
         UIApplication.shared.isIdleTimerDisabled = false
         failure = message
+        guard message == nil, dataset.project.sensor == .lidar, !dataset.project.simulated, !aligning,
+            hasNewFrames || busy, let frame = session.currentFrame, case .normal = frame.camera.trackingState,
+            frame.worldMappingStatus == .mapped || frame.worldMappingStatus == .extending
+        else {
+            session.pause()
+            if !busy { done = true }
+            return
+        }
+        savingMap = true
+        let origin = projectFromSession.inverse
+        session.getCurrentWorldMap { [weak self] map, _ in
+            DispatchQueue.main.async {
+                guard let self, self.savingMap else { return }
+                self.session.pause()
+                guard let map else {
+                    self.mapFinished()
+                    return
+                }
+                self.persistingMap = true
+                self.io.async { [dataset = self.dataset] in
+                    try? dataset.writeMap(map, origin: origin)
+                    DispatchQueue.main.async { self.mapFinished() }
+                }
+            }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5) { [weak self] in
+            if self?.persistingMap == false { self?.mapFinished() }
+        }
+    }
+
+    private func mapFinished() {
+        guard savingMap else { return }
+        session.pause()
+        savingMap = false
         if !busy { done = true }
     }
 
@@ -200,19 +367,28 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
     }
 
     func session(_ session: ARSession, didUpdate frame: ARFrame) {
-        guard running, !inspecting else { return }
+        guard running, !inspecting, matching == nil, frame.timestamp > switchingUntil else { return }
         let camera = frame.camera
         guard case .normal = camera.trackingState else {
             if !locating { locating = true }
             guide.clear()
             previousPreview = nil
-            update("定位中，请缓慢移动并对准有纹理的表面")
+            if aligning {
+                gate = OverlapGate()
+                canMerge = false
+            }
+            update(aligning && usingMap ? "请回到扫描过的位置，缓慢移动以恢复定位" : "定位中，请缓慢移动并对准有纹理的表面")
+            return
+        }
+        if aligning {
+            verify(frame)
+            if !candidate && !usingMap { update("请对准参考图后点三点对齐") }
             return
         }
         let time = frame.timestamp
-        let pose = camera.transform
+        let pose = projectFromSession * camera.transform
         if locating { locating = false }
-        guide.refresh(frame)
+        guide.refresh(frame, pose: pose)
         let prior = previousPreview
         previousPreview = (pose, time)
         if time - lastReadout > 0.12 {
@@ -263,7 +439,8 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
             rgb: frame.capturedImage, depth: depth, confidence: confidence, time: time,
             depthTime: depthTime, exposure: camera.exposureDuration,
             calibration: calibration, pose: pose,
-            view: camera.viewMatrix(for: .landscapeRight), k: camera.intrinsics)
+            view: camera.viewMatrix(for: .landscapeRight) * projectFromSession.inverse, k: camera.intrinsics,
+            sessionID: sessionID)
         // Estimate rotational smearing during this exposure in native image pixels.
         var smear: Float = 0
         if let (old, t) = prior, time > t, time - t < 0.12 {
@@ -277,13 +454,17 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
         busy = true
         requested = false
         io.async { [dataset, context, fusion] in
-            let result = Result { try packet.write(to: dataset, number: next, manual: manual, context: context) }
-            if case .success(.some) = result,
+            var observation = packet
+            observation.motionPixels = motion
+            let result = Result {
+                try observation.write(to: dataset, number: next, manual: manual, context: context)
+            }
+            if case .success(.some(let saved)) = result,
                 let surface = SurfaceGrid(
                     depth: packet.depth, confidence: packet.confidence, rgb: packet.rgb,
                     k: packet.k, pose: packet.pose, targetWidth: 128)
             {
-                let quality = PhotoQuality(buffer: packet.rgb)
+                let quality = PhotoQuality(encoded: saved.qualityTiles) ?? PhotoQuality(fill: .soft)
                 let size = SIMD2(
                     Float(CVPixelBufferGetWidth(packet.rgb)), Float(CVPixelBufferGetHeight(packet.rgb)))
                 let result = fusion.add(
@@ -315,7 +496,7 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
             let message = "保存失败，已停止采集。\n" + error.localizedDescription
             if finishing { failure = message } else { stop(message) }
         }
-        if finishing { done = true }
+        if finishing && !savingMap { done = true }
     }
 }
 
@@ -351,7 +532,7 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
                 return
             }
             do {
-                for i in 0..<12 {
+                for i in count..<(count + 12) {
                     guard !finishing else { return }
                     let w = 640
                     let h = 480
@@ -395,7 +576,7 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
                     let packet = Observation(
                         rgb: rgb, depth: depth, confidence: confidence, time: Double(i), depthTime: Double(i),
                         exposure: 0.01,
-                        calibration: nil, pose: pose, view: pose.inverse, k: k)
+                        calibration: nil, pose: pose, view: pose.inverse, k: k, sessionID: sessionID)
                     last = try packet.write(to: dataset, number: i + 1, manual: false, context: context)
                     count = i + 1
                     await Task.yield()
@@ -409,7 +590,7 @@ final class Camera: NSObject, ObservableObject, @preconcurrency ARSessionDelegat
 // Invoked exclusively on the existing serial writer queue after a frame commits.
 private final class FusionWorker: @unchecked Sendable {
     private var mesh: MeasuredMesh
-    init(front: Bool) { mesh = MeasuredMesh(front: front) }
+    init(front: Bool, previous: MeasuredMesh?) { mesh = previous ?? MeasuredMesh(front: front) }
     func add(
         _ grid: SurfaceGrid, pose: simd_float4x4, k: simd_float3x3, image: SIMD2<Float>,
         quality: PhotoQuality, motion: Float

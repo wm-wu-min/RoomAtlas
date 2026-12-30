@@ -69,6 +69,18 @@ struct Sample: Codable, Identifiable {
     let file_path, depthFile: String
     let confidenceFile: String?
     let validDepthFraction: Double
+    var sessionID: UUID?
+    var motionPixels: Float?
+    var qualityTiles: [Int]?
+    var pose: simd_float4x4 {
+        var p = matrix_identity_float4x4
+        for r in 0..<4 { for c in 0..<4 { p[c, r] = transform_matrix[r][c] } }
+        return p
+    }
+    var intrinsics: simd_float3x3 {
+        simd_float3x3(columns: ([fl_x, 0, 0], [0, fl_y, 0], [cx, cy, 1]))
+    }
+    var imageSize: SIMD2<Float> { [Float(w), Float(h)] }
 
     static func folder(_ id: Int) -> String { String(format: "frames/%06d", id) }
     var position: SIMD3<Float> { [transform_matrix[0][3], transform_matrix[1][3], transform_matrix[2][3]] }
@@ -117,6 +129,21 @@ struct Dataset {
     var root: URL { base.appending(path: project.id.uuidString) }
     var zip: URL { URL.documentsDirectory.appending(path: project.zipName) }
 
+    var privateState: URL { base.appending(path: ".local-" + project.id.uuidString) }
+    var worldMapURL: URL { privateState.appending(path: "room.worldmap") }
+    func archiveURL(_ frames: [Sample]) -> URL {
+        guard Set(frames.map(\.sessionID)).count > 1 else { return zip }
+        return zip.deletingPathExtension().appendingPathExtension("\(frames.count)-frames.zip")
+    }
+    func checkNextID(_ expected: Int) throws {
+        let files = try Self.manager.contentsOfDirectory(atPath: root.appending(path: "frames").path)
+        guard files.count + 1 == expected,
+            !Self.manager.fileExists(atPath: root.appending(path: Sample.folder(expected)).path)
+        else {
+            throw DatasetError("已有项目发生变化，请重新打开后再补扫。")
+        }
+    }
+
     init(_ project: Project, base: URL = Self.library) {
         self.project = project
         self.base = base
@@ -146,8 +173,18 @@ struct Dataset {
     func samples() throws -> [Sample] {
         let paths = try Self.manager.contentsOfDirectory(
             at: root.appending(path: "frames"), includingPropertiesForKeys: nil)
-        return try paths.sorted { $0.path < $1.path }.map { path in
-            try JSONDecoder().decode(Sample.self, from: Data(contentsOf: path.appending(path: "camera.json")))
+        return try paths.sorted { $0.path < $1.path }.enumerated().map { index, path in
+            let frame = try JSONDecoder().decode(
+                Sample.self, from: Data(contentsOf: path.appending(path: "camera.json")))
+            let folder = Sample.folder(index + 1)
+            guard frame.id == index + 1, path.lastPathComponent == String(format: "%06d", index + 1),
+                frame.file_path == folder + "/rgb.jpg", frame.depthFile == folder + "/depth.f32",
+                frame.confidenceFile == nil || frame.confidenceFile == folder + "/confidence.u8",
+                frame.transform_matrix.count == 4, frame.transform_matrix.allSatisfy({ $0.count == 4 }),
+                frame.fl_x > 0, frame.fl_y > 0, frame.w > 0, frame.h > 0,
+                (1...8192).contains(frame.depthWidth), (1...8192).contains(frame.depthHeight)
+            else { throw DatasetError("第 \(index+1) 帧不完整，已阻止补扫。") }
+            return frame
         }
     }
 
@@ -162,11 +199,14 @@ struct Dataset {
         }
         let fm = Self.manager
         if frame.id == 1 {
+            guard !fm.fileExists(atPath: root.appending(path: "project.json").path) else {
+                throw DatasetError("禁止覆盖已有项目。")
+            }
             try fm.createDirectory(at: root.appending(path: "frames"), withIntermediateDirectories: true)
             try Self.encode(project).write(to: root.appending(path: "project.json"), options: .atomic)
         }
         let target = root.appending(path: Sample.folder(frame.id))
-        let staging = base.appending(path: ".writing-" + project.id.uuidString)
+        let staging = base.appending(path: ".writing-" + UUID().uuidString)
         try fm.createDirectory(at: staging, withIntermediateDirectories: false)
         defer { try? fm.removeItem(at: staging) }
         try jpeg.write(to: staging.appending(path: "rgb.jpg"))
@@ -240,12 +280,13 @@ struct Dataset {
         RoomAtlas RGB-D 1.1 | Capture for desktop reconstruction
         Use the directory containing transforms.json as the root. project.simulated=true means test data only.
         frames/NNNNNN/ contains one synchronized observation. camera.json repeats its entry in transforms.json.
-        timestamp and depthTimestamp: monotonic seconds on device, not UTC. exposureSeconds: RGB exposure.
+        timestamp and depthTimestamp: device monotonic seconds within each sessionID, not UTC. exposureSeconds: RGB exposure.
         rgb.jpg: camera raster in native sensor order, no UI crop, rotation or preview mirroring applied.
         w,h,fl_x,fl_y,cx,cy: RGB dimensions and ARCamera intrinsics in pixels. PINHOLE is an approximation.
-        transform_matrix: raw ARCamera.transform as four ROWS. Multiply a column vector on the left by this
+        sessionID changes at each resume (missing on legacy frames). Order by id across sessions.
+        transform_matrix: camera to original project world as four ROWS. Multiply a column vector on the left by this
         matrix to go from camera to ARKit world. Translation in last column, meters, +Y up. Each project
-        has a NEW local origin. viewLandscapeRight: ARCamera.viewMatrix(for: .landscapeRight), world to view.
+        has a NEW local origin. viewLandscapeRight: original project world to landscape-right view.
         depth.f32: depthHeight rows x depthWidth, little-endian IEEE754 Float32 meters, no padding.
         Reject nonfinite or <=0 samples. confidence.u8 when present: same dimensions, 0 low, 1 medium, 2 high.
         Rear LiDAR sceneDepth: for depth index (i,j), u=(i+0.5)*w/depthWidth, v=(j+0.5)*h/depthHeight.

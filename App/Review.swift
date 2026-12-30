@@ -11,6 +11,83 @@ struct Review: View {
     @State private var exported = false
     @State private var confirm = false
     @State private var photo: Sample?
+    @State private var model: ProjectModel?
+    @State private var modelFailure: String?
+    @State private var showModel = false
+    @State private var request: ResumeRequest?
+    @State private var reloadKey = 0
+    @State private var changed = false
+
+    @ViewBuilder private var preview: some View {
+        if let model {
+            VStack(alignment: .leading, spacing: 12) {
+                if model.preview.count > 0 {
+                    ZStack {
+                        OrbitModel(mesh: model.preview, pose: model.thumbnailPose, confirmedOnly: false)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                        Button {
+                            showModel = true
+                        } label: {
+                            Label("查看三维模型", systemImage: "arrow.up.left.and.arrow.down.right")
+                                .font(.subheadline.bold()).padding(10)
+                                .background(.black.opacity(0.64), in: Capsule())
+                                .foregroundStyle(.white).padding(10)
+                                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                                .contentShape(Rectangle())
+                        }.buttonStyle(.plain).accessibilityLabel("查看三维模型")
+                    }.frame(height: 194).clipShape(RoundedRectangle(cornerRadius: 18))
+                } else {
+                    Text("暂时没有可显示的三角面。").font(.subheadline)
+                }
+                if model.preview.full {
+                    Text("预览已达到容量上限，完整原始帧仍会保留。").font(.footnote)
+                } else if model.reduced {
+                    Text("大场景已降低预览精度，原始帧保持不变。").font(.footnote)
+                }
+                HStack {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(
+                            project.simulated
+                                ? "模拟数据 · 跳过定位"
+                                : FileManager.default.fileExists(atPath: dataset.worldMapURL.path)
+                                    ? "优先自动定位" : "需手动三点对齐"
+                        ).font(.subheadline.bold())
+                        Text("下方轨迹可选参考图 · 第 \(frames[selected].id) 帧").font(.caption).foregroundStyle(Color.muted)
+                    }
+                    Spacer()
+                    Button(project.simulated ? "模拟补扫" : "继续补扫") {
+                        request = ResumeRequest(model: model, reference: frames[selected])
+                    }.buttonStyle(.borderedProminent).tint(Color.atlas).disabled(busy)
+                }
+            }
+        } else if let modelFailure {
+            Text(modelFailure).font(.subheadline).foregroundStyle(.orange)
+        } else {
+            ProgressView("正在从深度帧重建模型…").frame(maxWidth: .infinity, minHeight: 115)
+        }
+    }
+
+    private func load() async {
+        let data = dataset
+        model = nil
+        modelFailure = nil
+        exported = false
+        selected = 0
+        frames = []
+        do {
+            let loaded = try await Task.detached { try data.samples() }.value
+            try Task.checkCancellation()
+            guard !loaded.isEmpty else { throw DatasetError("项目中没有已保存的帧。") }
+            frames = loaded
+            exported = FileManager.default.fileExists(atPath: data.archiveURL(loaded).path)
+            let replay = Task.detached(priority: .userInitiated) { try ProjectModel.rebuild(data, frames: loaded) }
+            model = try await withTaskCancellationHandler(
+                operation: { try await replay.value }, onCancel: { replay.cancel() })
+        } catch is CancellationError {} catch {
+            if frames.isEmpty { failure = error.localizedDescription }
+            modelFailure = "无法载入模型，已暂停补扫。" + error.localizedDescription
+        }
+    }
 
     var body: some View {
         NavigationStack {
@@ -22,6 +99,7 @@ struct Review: View {
                             Spacer()
                             Text("\(frames.count) 帧 · \(sample.w) × \(sample.h)")
                         }.font(.subheadline.weight(.medium)).foregroundStyle(Color.muted)
+                        preview
                         let frame = frames[selected]
                         VStack(alignment: .leading, spacing: 14) {
                             HStack {
@@ -88,7 +166,7 @@ struct Review: View {
                     if !frames.isEmpty {
                         Group {
                             if exported {
-                                ShareLink(item: dataset.zip) {
+                                ShareLink(item: dataset.archiveURL(frames)) {
                                     Label("分享 ZIP", systemImage: "square.and.arrow.up")
                                 }
                             } else {
@@ -100,16 +178,36 @@ struct Review: View {
                         }.buttonStyle(Primary()).padding().background(.regularMaterial)
                     }
                 }
-                .task {
-                    let data = dataset
-                    do {
-                        frames = try await Task.detached { try data.samples() }.value
-                        exported = FileManager.default.fileExists(atPath: data.zip.path)
-                    } catch { failure = error.localizedDescription }
+                .task(id: reloadKey) {
+                    if model == nil || changed {
+                        changed = false
+                        await load()
+                    }
+                }
+                .fullScreenCover(isPresented: $showModel) {
+                    if let model {
+                        MeshInspector(mesh: model.preview, pose: model.overview, reviewing: true) {
+                            showModel = false
+                        }
+                    }
+                }
+                .fullScreenCover(
+                    item: $request,
+                    onDismiss: {
+                        if changed { reloadKey += 1 }
+                    }
+                ) { item in
+                    Scanner(project: project, resume: item) { saved in
+                        changed = saved
+                        request = nil
+                    }
                 }
                 .confirmationDialog("删除本机原始数据？已导出的 ZIP 会保留。", isPresented: $confirm, titleVisibility: .visible) {
                     Button("删除项目", role: .destructive) {
                         do {
+                            if FileManager.default.fileExists(atPath: dataset.privateState.path) {
+                                try FileManager.default.removeItem(at: dataset.privateState)
+                            }
                             try FileManager.default.removeItem(at: dataset.root)
                             dismiss()
                         } catch { failure = error.localizedDescription }
@@ -132,7 +230,8 @@ struct Review: View {
         Task {
             defer { busy = false }
             do {
-                try await Task.detached(priority: .userInitiated) { try data.export(to: data.zip) }.value
+                let target = data.archiveURL(frames)
+                try await Task.detached(priority: .userInitiated) { try data.export(to: target) }.value
                 exported = true
             } catch { failure = error.localizedDescription }
         }
@@ -164,7 +263,13 @@ struct Track: View {
                 }
             }
             var path = Path()
-            path.addLines(frames.indices.map(point))
+            for i in frames.indices {
+                if i == 0 || frames[i].sessionID != frames[i - 1].sessionID {
+                    path.move(to: point(i))
+                } else {
+                    path.addLine(to: point(i))
+                }
+            }
             context.stroke(path, with: .color(.atlas.opacity(0.65)), lineWidth: 2)
             for i in frames.indices {
                 let p = point(i)

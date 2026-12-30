@@ -20,6 +20,12 @@ struct PhotoQuality {
     static let columns = 24, rows = 18
     private var tiles: [SurfaceState]
 
+    var encoded: [Int] { tiles.map(\.rawValue) }
+    init?(encoded: [Int]?) {
+        guard let encoded, encoded.count == Self.columns * Self.rows else { return nil }
+        tiles = encoded.compactMap(SurfaceState.init(rawValue:))
+        if tiles.count != encoded.count { return nil }
+    }
     init(fill: SurfaceState) {
         tiles = Array(repeating: fill, count: Self.columns * Self.rows)
     }
@@ -118,7 +124,7 @@ struct SurfaceGrid {
     }
 }
 
-// Kept for one tracking session only. A poorer observation must never downgrade a good one.
+// Replayed from saved frames when resuming. A poorer observation must never downgrade a good one.
 struct SurfaceMap {
     private typealias Key = SIMD3<Int32>
     private var cells: [Key: SurfaceState] = [:]

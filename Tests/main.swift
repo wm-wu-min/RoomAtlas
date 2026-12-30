@@ -36,13 +36,16 @@ assert(!project.accepts(pose: pose, time: 0.1, previous: start))
 assert(project.accepts(pose: pose, time: 0.5, previous: start))
 let rotated = simd_float4x4(simd_quatf(angle: .pi / 12, axis: [0, 1, 0]))
 assert(project.accepts(pose: rotated, time: 1, previous: start))
+try FileManager.default.createDirectory(at: store.privateState, withIntermediateDirectories: true)
+try Data([0]).write(to: store.worldMapURL)
 let archive = base.appending(path: project.zipName)
 for id in 1...2 {
-    let frame = Sample(
+    var frame = Sample(
         id: id, time: Double(id), depthTime: Double(id), exposure: 0.01,
         manual: false, width: 4, height: 4, depthWidth: 2, depthHeight: 2,
         k: matrix_identity_float3x3, pose: pose, view: pose.inverse,
         calibration: nil, center: 1, validFraction: 1, hasConfidence: true)
+    if id == 2 { frame.sessionID = UUID() }
     do {
         try store.append(frame, jpeg: Data([1]), depth: Data(), confidence: nil)
         assertionFailure()
@@ -55,6 +58,16 @@ for id in 1...2 {
 let projects = try Dataset.list(in: base)
 let frames = try store.samples()
 assert(projects.first?.id == project.id && frames.count == 2 && frames[0].position.x == 0.2)
+assert(frames.first?.sessionID == nil && frames.last?.sessionID != nil)
+assert(store.archiveURL([frames[0]]) == store.zip)
+assert(store.archiveURL(frames) != store.zip)
+try store.checkNextID(3)
+do {
+    try store.checkNextID(2)
+    assertionFailure()
+} catch is DatasetError {}
+let replay = try SavedSurface(dataset: store, frame: frames[0]).grid()
+assert(replay.point(u: 0.8, v: 0.8)?.z == -4)
 try Data().write(to: store.root.appending(path: frames[1].depthFile))
 do {
     try store.export(to: archive)
@@ -99,3 +112,34 @@ assert(coverage.state(wall(0.16).nodes[60 * plane.width + 10]) == .captured)
 var blurred = SurfaceMap(front: false)
 blurred.record(plane, quality: flat, motion: 9)
 assert(blurred.state(point) == .soft)
+
+let anchors: [SIMD3<Float>] = [[0, 0, -1], [0.6, 0, -1], [0, 0.7, -1.4]]
+let spin = simd_quatf(angle: 1.12, axis: [0, 1, 0])
+let corresponding = anchors.map { spin.act($0) + SIMD3<Float>(1, 2, -3) }
+let fit = try Alignment.solve(local: anchors, project: corresponding, front: false)
+assert(fit.rms < 0.00001)
+for i in anchors.indices {
+    assert(simd_distance(fit.transform * SIMD4(anchors[i], 1), SIMD4(corresponding[i], 1)) < 0.00001)
+}
+var incorrect = corresponding
+incorrect[0].x += 1
+do {
+    _ = try Alignment.solve(local: anchors, project: incorrect, front: false)
+    assertionFailure()
+} catch is DatasetError {}
+do {
+    _ = try Alignment.solve(local: [.zero, .zero, .zero], project: corresponding, front: false)
+    assertionFailure()
+} catch is DatasetError {}
+var gate = OverlapGate()
+var previousRoom = SurfaceMap(front: false)
+previousRoom.record(plane, quality: flat)
+for _ in 0..<3 {
+    gate.sample(plane, map: previousRoom)
+    assert(!gate.ready)
+}
+gate.sample(plane, map: previousRoom)
+assert(gate.ready)
+gate.sample(wall(z: 3), map: previousRoom)
+assert(!gate.ready && gate.fraction == 0)
+assert(PhotoQuality(encoded: mixed.encoded)?.encoded == mixed.encoded)

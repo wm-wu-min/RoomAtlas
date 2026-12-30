@@ -80,6 +80,18 @@ final class Flow: XCTestCase {
                 app.buttons.containing(NSPredicate(format: "label CONTAINS '模拟数据'")).firstMatch.waitForExistence(
                     timeout: 6))
             photo("Library")
+            app.buttons.containing(NSPredicate(format: "label CONTAINS '模拟数据'")).firstMatch.tap()
+            tap("查看三维模型")
+            tap("复位")
+            tap("仅多视角清晰面")
+            tap("返回项目")
+            photo("Project")
+            tap("模拟补扫")
+            XCTAssertTrue(app.staticTexts["24 帧 · 640 × 480"].waitForExistence(timeout: 15))
+            tap("导出 ZIP 到本机")
+            XCTAssertTrue(app.buttons["分享 ZIP"].waitForExistence(timeout: 15))
+            tap("查看三维模型")
+            tap("返回项目")
         #endif
     }
 }

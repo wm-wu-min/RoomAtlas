@@ -29,6 +29,20 @@
           "type": "integer",
           "minimum": 1
         },
+        "sessionID": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "motionPixels": {
+          "type": "number",
+          "minimum": 0
+        },
+        "qualityTiles": {
+          "type": "array",
+          "minItems": 432,
+          "maxItems": 432,
+          "items": { "type": "integer", "minimum": 0, "maximum": 5 }
+        },
         "timestamp": {
           "type": "number"
         },

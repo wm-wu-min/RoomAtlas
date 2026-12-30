@@ -29,3 +29,5 @@ frames/
 transforms.json
 project.json
 !examples/synthetic-v1.1.zip
+
+*.worldmap

@@ -121,7 +121,7 @@ struct GuideDrawing {
 final class ScanGuide: ObservableObject {
     @Published private(set) var drawing: GuideDrawing?
     var viewport: CGSize = .zero
-    private var map: SurfaceMap
+    var map: SurfaceMap
     private var lastDraw = -1.0
     private let front: Bool
     var enabled = true { didSet { if !enabled { clear() } } }
@@ -137,7 +137,7 @@ final class ScanGuide: ObservableObject {
 
     func clear() { if drawing != nil { drawing = nil } }
 
-    func refresh(_ frame: ARFrame) {
+    func refresh(_ frame: ARFrame, pose: simd_float4x4) {
         guard enabled, viewport.width > 0, viewport.height > 0 else { return }
         let t = frame.timestamp
         if t - lastDraw < 1.0 / 15 { return }
@@ -156,7 +156,7 @@ final class ScanGuide: ObservableObject {
         guard let depth,
             let grid = SurfaceGrid(
                 depth: depth, confidence: confidence, rgb: frame.capturedImage,
-                k: frame.camera.intrinsics, pose: frame.camera.transform, targetWidth: 64)
+                k: frame.camera.intrinsics, pose: pose, targetWidth: 64)
         else {
             if t - lastDraw > 0.22 { clear() }
             return

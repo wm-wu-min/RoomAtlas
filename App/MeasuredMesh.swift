@@ -1,7 +1,7 @@
 import Foundation
 import simd
 
-/// A session-local visual aid. Only adjacent pixels in an actual depth image create faces.
+/// A replayable project preview. Only adjacent pixels in an actual depth image create faces.
 struct MeshSnapshot {
     var vertices = [SIMD3<Float>]()
     var provisional = [UInt32]()
@@ -32,8 +32,10 @@ struct MeasuredMesh {
     private let maxVertices = 180_000
     private let maxFaces = 340_000
 
-    init(front: Bool) {
-        pitch = front ? 0.010 : 0.034
+    var atCapacity: Bool { vertices.count >= maxVertices || triangles.count >= maxFaces }
+
+    init(front: Bool, resolutionScale: Float = 1) {
+        pitch = (front ? 0.010 : 0.034) * resolutionScale
         baseline = front ? 0.025 : 0.07
     }
 
@@ -127,7 +129,7 @@ struct MeasuredMesh {
 
     func snapshot() -> MeshSnapshot {
         var mesh = MeshSnapshot(vertices: vertices.map(\.point))
-        mesh.full = vertices.count >= maxVertices || triangles.count >= maxFaces
+        mesh.full = atCapacity
         for f in triangles {
             let a = vertices[f.x]
             let b = vertices[f.y]

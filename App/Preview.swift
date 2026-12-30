@@ -40,6 +40,7 @@ struct CameraPreview: UIViewRepresentable {
     let mesh: MeshSnapshot
     let generation: Int
     let intensity: Int
+    let projectFromSession: simd_float4x4
     final class Coordinator { var shown = -1 }
     func makeCoordinator() -> Coordinator { Coordinator() }
     func makeUIView(context: Context) -> ARSCNView {
@@ -55,7 +56,9 @@ struct CameraPreview: UIViewRepresentable {
             root.addChildNode(modelNode(mesh, inspection: false))
             context.coordinator.shown = generation
         }
-        root.childNode(withName: "measured", recursively: false)?.opacity =
+        let node = root.childNode(withName: "measured", recursively: false)
+        node?.simdTransform = projectFromSession.inverse
+        node?.opacity =
             [0.0, 0.48, 1.0][min(2, max(0, intensity))]
     }
 }
@@ -104,6 +107,7 @@ struct OrbitModel: UIViewRepresentable {
 struct MeshInspector: View {
     let mesh: MeshSnapshot
     let pose: simd_float4x4
+    var reviewing = false
     let close: () -> Void
     @State private var confirmedOnly = false
     @State private var reset = 0
@@ -115,7 +119,7 @@ struct MeshInspector: View {
                     Text("已采集结构").font(.headline)
                     Spacer()
                     Button("复位") { reset += 1 }
-                    Button("继续扫描", action: close).buttonStyle(.borderedProminent)
+                    Button(reviewing ? "返回项目" : "继续扫描", action: close).buttonStyle(.borderedProminent)
                 }
                 Picker("显示范围", selection: $confirmedOnly) {
                     Text("全部三角面").tag(false)
@@ -125,7 +129,7 @@ struct MeshInspector: View {
                 Spacer()
                 if confirmedOnly && mesh.confirmed.isEmpty { Text("尚无多视角清晰面，请换位置补扫") }
                 Text("拖动旋转 · 捏合缩放 · 双指平移").font(.subheadline)
-                Text("已暂停拍摄。空白处缺少可显示的三角面。").font(.caption)
+                Text(reviewing ? "空白处缺少三角面，返回项目可继续补扫。" : "已暂停拍摄。空白处缺少可显示的三角面。").font(.caption)
             }.foregroundStyle(.white).padding(18)
         }.preferredColorScheme(.dark)
     }
