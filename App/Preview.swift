@@ -1,0 +1,13 @@
+import ARKit
+import SwiftUI
+
+struct CameraPreview: UIViewRepresentable {
+    let session: ARSession
+    func makeUIView(context: Context) -> ARSCNView {
+        let view = ARSCNView(frame: .zero)
+        view.automaticallyUpdatesLighting = false
+        view.session = session
+        return view
+    }
+    func updateUIView(_ view: ARSCNView, context: Context) {}
+}
